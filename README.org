@@ -1,0 +1,192 @@
+#+TITLE: Learning Goblins by Building a Playable Game
+#+SUBTITLE: A hands-on path from "rusty Guile" to a networked, capability-secure browser game
+#+STARTUP: content
+#+TODO: TODO NEXT | DONE
+
+Every phase ends in something you can run and see — theory is folded into
+building, never read on its own. These are milestones, not days: don't start a
+phase until the previous one's "See it" actually worked. Flip each phase's
+keyword (~C-c C-t~) as you go.
+
+* Orientation
+** The anchor game (swap if you have your own idea)
+*Tic-tac-toe first, then Connect Four.* Boring on purpose — the choice is
+structural, not cosmetic:
+
+- *Turn-based, not real-time.* Real-time multiplayer pushes you toward
+  deterministic lockstep (the "Tier C" rabbit hole). Turn-based games map
+  /perfectly/ onto the referee + signed-moves model (Tier B), and dodge all the
+  netcode pain.
+- *Tiny deterministic reducer.* ~apply-move : state x move -> state~ is a few
+  lines. That reducer is what later makes the audit log replayable (Tier B) —
+  get it for free now.
+- *Moves are obviously discrete and signable.* "place at cell 4" is the textbook
+  signable intent; the moves-not-deltas discipline is natural here.
+
+The Hoot game-jam template ships a real-time Breakout; reuse its rendering/loop
+for practice, but the /multiplayer/ game is turn-based for the reasons above. Any
+substitute is fine as long as it's *turn-based with small, deterministic state*.
+
+** Cross-cutting rules (tape these to the wall)
+Decisions reasoned through up front, so Phase 5 (and a possible Phase 6) stay
+reachable without a rewrite:
+
+1. *Clients send MOVES, never STATE.* Inbound = intent ("I place at cell 4"); the
+   referee validates and computes the result. Outbound (referee -> clients) can be
+   computed state for rendering. Never let a client assert what the world /is/.
+2. *The room/world is a self-contained referee.* All shared-state changes funnel
+   through one actor that validates every message. Clients never mutate directly.
+3. *Keep the room host-agnostic.* It only talks via messages (~<-~ / ~$~), never
+   reaches for server-only resources — that's what lets it relocate to a browser
+   peer in Phase 6.
+4. *Keep room state serializable.* Lean on Goblins' persistence model; no live
+   server-only references baked into the state graph. Keeps host migration open.
+5. *One pure reducer.* ~apply-move~ must be deterministic (same state + same
+   ordered moves => same result). It's the heart of both validation and the
+   Tier-B audit.
+
+* Roadmap
+** DONE Phase 0 — Setup + Guile refresh
+- Goal :: a working REPL, a proven toolchain, and Guile muscle memory back.
+- Build / Do ::
+  - Get the project env (~guix shell -m manifest.scm~, or let envrc do it).
+  - Get a REPL: Emacs + Geiser (set up), or plain ~guile~.
+  - Work through the Primer core sections /in the REPL/ until ch. 8 (closures)
+    feels natural.
+  - Compile and run the /unmodified/ Hoot game-jam template and play Breakout.
+- Learn :: prefix syntax, ~define~ / ~lambda~ / ~let~, lists & ~match~, closures,
+  modules — and that the whole compile->wasm->browser toolchain works /before/ you
+  write any code.
+- See it :: Breakout running in your browser, served by Hoot.
+
+** NEXT Phase 1 — Goblins core, in the native REPL
+- Goal :: internalize actors, ~bcom~, ~$~, ~<-~, ~on~, promises — with instant
+  feedback and real backtraces (browser debugging comes later, on purpose).
+- Build ::
+  - Warm up in =scratch.scm=: ~M-x geiser~ /from that buffer/, eval the
+    greeter / counter / async / mini-referee snippets, then write the ~^toggle~
+    actor.
+  - A *tic-tac-toe referee actor*, driven entirely from the REPL: owns the board,
+    exposes ~submit-move~, validates legality, applies a pure ~apply-move~, rejects
+    illegal moves (rules 1 and 5 from day one).
+- Learn :: spawn / ~bcom~ as "state is the behavior you become next", sync ~$~ vs
+  async ~<-~, promises and ~on~, why transactions make errors survivable.
+- See it :: at the REPL, play a full tic-tac-toe game by sending move messages to
+  the room actor; try an illegal move and watch the referee refuse it. The board
+  lives in an actor, not a variable you poke.
+
+** TODO Phase 2 — Make it playable in the browser (Hoot), single machine
+- Goal :: prove Goblins-compiled-to-WASM runs inside the Hoot render loop, and
+  wire UI to your referee. Still no network.
+- Build ::
+  - Copy the game-jam template in; add ~(goblins)~ to the imports and the goblins
+    modules to the ~-L~ build path.
+  - Render the board with the template's canvas bindings.
+  - Mouse click -> ~submit-move~ to the referee (in the browser's vat) -> re-render
+    from the returned board state.
+- Learn :: Goblins under Hoot, the vat sharing the browser event loop (Fibers
+  chapter), and inbound=intent / outbound=state in practice (clicks are intents;
+  the drawn board is computed state).
+- See it :: click to play tic-tac-toe in the browser — same referee code as Phase
+  1, now with a face. A bug here is almost certainly Hoot/harness, since you
+  already proved the Goblins logic at the REPL.
+
+** TODO Phase 3 — Real network, native <-> native (the isolation step)
+- Goal :: learn OCapN / CapTP / sturdyrefs over a /real/ WebSocket, both ends in
+  native Guile so you keep the REPL and real stack traces.
+- Build ::
+  - *Server* (native Guile on your homelab): spawn a WebSocket netlayer,
+    ~spawn-mycapn~, spawn the referee room, ~register~ it -> print the *sturdyref*.
+  - *Client* (native Guile for now): ~enliven~ the sturdyref -> a live remote
+    reference to the room -> play by sending moves.
+  - Make it bidirectional: the client hands the room a reference to one of /its
+    own/ actors (a "player view"); the server *pushes* updates instead of the
+    client polling.
+- Learn :: ~spawn-mycapn~, ~register~ / ~enliven~, sturdyrefs as shareable
+  capability URIs, and the reference-passing trick that gives you server push for
+  free — the real heart of Goblins networking.
+- See it :: two native Guile processes play tic-tac-toe over ~wss://~ through your
+  homelab.
+
+** TODO Phase 4 — Browser client <-> homelab server
+- Goal :: swap the native client for the Hoot/browser build. The Goblins code
+  barely changes; only the /host/ (Guile -> browser) does.
+- Build ::
+  - Point the Phase 2 browser game at the Phase 3 server: enliven the room's
+    sturdyref over the browser WebSocket netlayer (in the browser most netlayer
+    args are ignored, and ~wss://~ with a real CA cert is required).
+  - Keep the referee authoritative on the server; the browser only sends moves and
+    renders pushed state.
+- Learn :: the bootstrap-netlayer reality (browser is always a client), TLS/cert
+  requirements, and that your earlier isolation paid off — bugs now are
+  network/deploy, not "am I using Goblins right".
+- See it :: open the game on two devices and play each other through your homelab
+  server. First genuinely multiplayer milestone.
+
+** TODO Phase 5 — Tier B hardening (signed moves + auditable log)
+- Goal :: make cheating /provable/ without going full lockstep. Your ceiling, by
+  choice.
+- Build ::
+  - Reuse the pure ~apply-move~ reducer.
+  - Each client *Ed25519-signs* its move (primitives already in the OCapN/crypto
+    stack); the referee verifies before applying.
+  - Append-only *signed move log* + a per-move *hash of the resulting state* (a
+    small hash chain).
+  - A *verifier* that replays the signed moves through ~apply-move~ and checks each
+    state hash; a mismatch proves exactly where the host diverged.
+- Learn :: accountability = reproducibility; why this only works because you send
+  moves (replayable) not deltas (unverifiable); how Goblins persistence + ocap
+  make it clean.
+- See it :: tamper with the server's claimed state, run the verifier, watch it
+  pinpoint the bad move.
+
+** TODO Phase 6 — (someday) browser-to-browser
+Not now. When you want it: one peer hosts the /same/ relocatable referee actor,
+peers reach each other through a *prelay* relay, and you add host-failure
+handling. Because you followed rules 3 and 4, it's a relocation, not a rewrite.
+Revisit when Phases 1–5 are second nature.
+
+* Reference
+** Reading map
+You don't read these cover to cover; each phase says what to read. Golden rule:
+*type every example into a REPL as you read it.*
+
+*** Spritely Scheme Primer
+[[https://files.spritely.institute/papers/scheme-primer.html]]
+
+- Phase 0 core refresh: ch. 3 Hello Scheme, 4 Basic types, 5 Variables &
+  procedures, 6 Conditionals & predicates, 7 Lists & cons, 9 Iteration &
+  recursion.
+- *The secret decoder ring — read before Goblins:* ch. 8 Closures and ch. 10
+  Mutation. A Goblins actor /is/ a closure; ~bcom~ ("become") is how it returns
+  its next behavior instead of mutating. Closures clicking makes ~bcom~ obvious.
+- Optional/later: ch. 11 Macros, ch. 12 Scheme-in-Scheme.
+
+*** Goblins manual
+Repo at =~/Projects/Spritely/goblins/doc/= (also online).
+
+- Phase 1: "Getting started", "A simple greeter", "State as updating behavior",
+  "Asynchronous calls", "Promises", "Promise pipelining".
+- Phase 1 deeper: "The vat model of computation", "Methods", the IO-Ping tutorial.
+- Phase 3: "Using the CapTP API", "OCapN", "Netlayers", "WebSocket".
+- Phase 5: "Persistence", "Persistence-capable objects".
+
+*** Hoot manual
+Repo at =~/Projects/Spritely/hoot/doc/= (also online).
+
+- Phase 0/2: "Installation", "Compiling from the command line", "Tutorial",
+  "Foreign function interface", "Web deployment".
+- Phase 2: "Fibers", "Fibers example" (how the vat shares the browser loop).
+
+** Environment cheat-sheet
+- Workspace :: =~/Projects/Spritely/goblins-game-lab/=
+- Goblins repo + docs :: =~/Projects/Spritely/goblins/= — reference reading, /not/
+  on the REPL load path.
+- Hoot repo + docs :: =~/Projects/Spritely/hoot/=
+- Project env :: auto-loaded by direnv + envrc (~direnv allow~ once); or
+  ~guix shell -m manifest.scm~. Defined by =manifest.scm=.
+- REPL :: open a =.scm= here, then ~M-x geiser~ /from that buffer/. ~C-x C-e~ eval
+  form, ~C-M-x~ eval defun, ~C-c C-b~ eval buffer.
+- Make targets :: ~make help~ — ~repl~, ~run FILE=x.scm~, ~env~, and (Phase 2+)
+  ~wasm~ / ~serve~ / ~bundle~.
+- Scheme Primer :: [[https://files.spritely.institute/papers/scheme-primer.html]]

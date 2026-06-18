@@ -1,0 +1,7 @@
+# Guix per-project profile GC root (created by .envrc / guix shell --root)
+/.guix-shell-root
+/.guix-profile
+# direnv cache
+/.direnv/
+# Hoot build artifacts
+*.wasm
